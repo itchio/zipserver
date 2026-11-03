@@ -59,6 +59,7 @@ var (
 	copyBucket                  = copyCmd.Flag("bucket", "Expected bucket (optional verification)").String()
 	copyHtmlFooter              = copyCmd.Flag("html-footer", "HTML snippet to append to copied file").String()
 	copyStripContentDisposition = copyCmd.Flag("strip-content-disposition", "Remove Content-Disposition header from copied file").Bool()
+	copySniff                   = copyCmd.Flag("sniff", "Detect file metadata (eg. SWF stage size) from the leading bytes").Bool()
 
 	// Delete command
 	deleteCmd    = app.Command("delete", "Delete files from storage")
@@ -257,6 +258,7 @@ func runCopy(config *zipserver.Config) {
 		ExpectedBucket:          *copyBucket,
 		HtmlFooter:              *copyHtmlFooter,
 		StripContentDisposition: *copyStripContentDisposition,
+		Sniff:                   *copySniff,
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(config.JobTimeout))
@@ -267,14 +269,7 @@ func runCopy(config *zipserver.Config) {
 		log.Fatal(result.Err)
 	}
 
-	outputJSON(struct {
-		Success  bool
-		Key      string
-		Duration string
-		Size     int64
-		Md5      string
-		Injected bool `json:",omitempty"`
-	}{true, result.Key, result.Duration, result.Size, result.Md5, result.Injected})
+	outputJSON(zipserver.NewCopyResponse(result))
 }
 
 func runDelete(config *zipserver.Config) {

@@ -46,6 +46,7 @@ type CopyParams struct {
 	ExpectedBucket          string // Optional: expected bucket for validation
 	HtmlFooter              string // Optional: HTML to append to index.html files
 	StripContentDisposition bool   // Optional: if true, don't copy Content-Disposition header
+	Sniff                   bool   // Optional: detect file metadata from the leading bytes, see SniffMetadata
 }
 
 // DestKeyOrKey returns the destination key, defaulting to Key when DestKey is empty.
@@ -101,7 +102,8 @@ type CopyResult struct {
 	Duration string
 	Size     int64
 	Md5      string
-	Injected bool // true if HTML footer was injected
+	Injected bool           // true if HTML footer was injected
+	Metadata map[string]any // set when Sniff was requested and the format was recognized
 	Err      error
 }
 

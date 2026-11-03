@@ -236,6 +236,9 @@ zipserver copy --key games/123/index.html --target s3backup \
 # Strip Content-Disposition header (allow inline rendering instead of download)
 zipserver copy --key uploads/game.html --dest-key html5games/123/index.html \
   --strip-content-disposition
+
+# Report metadata detected from the file's leading bytes
+zipserver copy --key uploads/game.swf --target s3backup --sniff
 ```
 
 **HTTP API:**
@@ -275,6 +278,20 @@ When copying files, you can inject an HTML snippet at the end of the file using 
 
 - Skips files with `Content-Encoding` set (e.g., gzip/brotli) to avoid corruption
 - The response includes `"Injected": true` when footer was appended
+
+### Metadata Sniffing for Copy
+
+With `sniff=true` (CLI: `--sniff`), the first 1 KB of the file is inspected while it is copied and anything recognized is returned in a `Metadata` object. Unrecognized formats omit the field; malformed input is never an error, it just yields fewer fields. Files stored with `Content-Encoding: gzip` or `br` are decoded before inspection; other encodings are not sniffed. Callback requests carry `Metadata` as a JSON encoded form value.
+
+Recognized formats:
+
+| Format | Fields |
+| --- | --- |
+| SWF (`FWS`, `CWS`, `ZWS`) | `Format: "swf"`, `Version`, `Compression` (`zlib` or `lzma`, omitted when uncompressed), `Width` and `Height` in pixels (omitted for lzma or when the header is unreadable) |
+
+```json
+{"Success": true, "Key": "html/123/game.swf", "Size": 1266442, "Md5": "...", "Metadata": {"Format": "swf", "Version": 15, "Compression": "zlib", "Width": 480, "Height": 320}}
+```
 
 ## Delete
 

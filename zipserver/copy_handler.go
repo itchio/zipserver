@@ -2,6 +2,7 @@ package zipserver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -120,11 +121,18 @@ func (o *Operations) Copy(ctx context.Context, params CopyParams) CopyResult {
 
 	contentEncoding := headers.Get("Content-Encoding")
 
+	var finalReader io.Reader = reader
+
+	var head *headReader
+	if params.Sniff {
+		head = newHeadReader(finalReader, SniffBytes)
+		finalReader = head
+	}
+
 	// Check if we should inject HTML footer
 	injected := false
-	var finalReader io.Reader = reader
 	if params.HtmlFooter != "" && contentEncoding == "" {
-		finalReader = newAppendReader(reader, params.HtmlFooter)
+		finalReader = newAppendReader(finalReader, params.HtmlFooter)
 		injected = true
 	}
 
@@ -158,13 +166,65 @@ func (o *Operations) Copy(ctx context.Context, params CopyParams) CopyResult {
 		", duration: ", mReader.Duration.Seconds(),
 		", speed: ", formatBytes(mReader.TransferSpeed()), "/s")
 
+	var metadata map[string]any
+	if head != nil {
+		metadata = SniffMetadata(decodeHead(head.Head, contentEncoding))
+	}
+
 	return CopyResult{
 		Key:      destKey,
 		Duration: fmt.Sprintf("%.4fs", time.Since(startTime).Seconds()),
 		Size:     mReader.BytesRead,
 		Md5:      result.MD5,
 		Injected: injected,
+		Metadata: metadata,
 	}
+}
+
+// CopyResponse is the JSON body returned for a completed copy.
+type CopyResponse struct {
+	Success  bool
+	Key      string
+	Duration string
+	Size     int64
+	Md5      string
+	Injected bool           `json:",omitempty"`
+	Metadata map[string]any `json:",omitempty"`
+}
+
+// NewCopyResponse builds the response for a successful copy.
+func NewCopyResponse(result CopyResult) CopyResponse {
+	return CopyResponse{
+		Success:  true,
+		Key:      result.Key,
+		Duration: result.Duration,
+		Size:     result.Size,
+		Md5:      result.Md5,
+		Injected: result.Injected,
+		Metadata: result.Metadata,
+	}
+}
+
+// copyCallbackValues is the form body posted to the callback URL for a
+// completed copy. Metadata is sent JSON encoded.
+func copyCallbackValues(result CopyResult) url.Values {
+	resValues := url.Values{}
+	resValues.Add("Success", "true")
+	resValues.Add("Key", result.Key)
+	resValues.Add("Duration", result.Duration)
+	resValues.Add("Size", fmt.Sprintf("%d", result.Size))
+	resValues.Add("Md5", result.Md5)
+	if result.Injected {
+		resValues.Add("Injected", "true")
+	}
+	if result.Metadata != nil {
+		if encoded, err := json.Marshal(result.Metadata); err == nil {
+			resValues.Add("Metadata", string(encoded))
+		} else {
+			log.Print("Failed to encode metadata for callback: ", err)
+		}
+	}
+	return resValues
 }
 
 func formatBytes(b float64) string {
@@ -200,6 +260,7 @@ func copyHandler(w http.ResponseWriter, r *http.Request) error {
 	expectedBucket, _ := getParam(params, "bucket")
 	htmlFooter := params.Get("html_footer")
 	stripContentDisposition := params.Get("strip_content_disposition") == "true"
+	sniff := params.Get("sniff") == "true"
 
 	// Parse sync_timeout parameter (in milliseconds)
 	var syncTimeout time.Duration
@@ -224,6 +285,7 @@ func copyHandler(w http.ResponseWriter, r *http.Request) error {
 		ExpectedBucket:          expectedBucket,
 		HtmlFooter:              htmlFooter,
 		StripContentDisposition: stripContentDisposition,
+		Sniff:                   sniff,
 	}
 	if err := copyParams.Validate(globalConfig); err != nil {
 		return err
@@ -263,14 +325,7 @@ func copyHandler(w http.ResponseWriter, r *http.Request) error {
 			return writeJSONError(w, "CopyError", result.Err)
 		}
 
-		return writeJSONMessage(w, struct {
-			Success  bool
-			Key      string
-			Duration string
-			Size     int64
-			Md5      string
-			Injected bool `json:",omitempty"`
-		}{true, result.Key, result.Duration, result.Size, result.Md5, result.Injected})
+		return writeJSONMessage(w, NewCopyResponse(result))
 	}
 
 	// hybrid codepath (callback + sync_timeout)
@@ -295,14 +350,7 @@ func copyHandler(w http.ResponseWriter, r *http.Request) error {
 				return writeJSONError(w, "CopyError", result.Err)
 			}
 
-			return writeJSONMessage(w, struct {
-				Success  bool
-				Key      string
-				Duration string
-				Size     int64
-				Md5      string
-				Injected bool `json:",omitempty"`
-			}{true, result.Key, result.Duration, result.Size, result.Md5, result.Injected})
+			return writeJSONMessage(w, NewCopyResponse(result))
 
 		case <-time.After(syncTimeout):
 			// Timeout expired - switch to async mode
@@ -323,16 +371,7 @@ func copyHandler(w http.ResponseWriter, r *http.Request) error {
 				}
 
 				if callbackURL != "-" {
-					resValues := url.Values{}
-					resValues.Add("Success", "true")
-					resValues.Add("Key", result.Key)
-					resValues.Add("Duration", result.Duration)
-					resValues.Add("Size", fmt.Sprintf("%d", result.Size))
-					resValues.Add("Md5", result.Md5)
-					if result.Injected {
-						resValues.Add("Injected", "true")
-					}
-					notifyCallback(callbackURL, resValues)
+					notifyCallback(callbackURL, copyCallbackValues(result))
 				}
 			})
 
@@ -363,17 +402,7 @@ func copyHandler(w http.ResponseWriter, r *http.Request) error {
 		}
 
 		if callbackURL != "-" {
-			resValues := url.Values{}
-			resValues.Add("Success", "true")
-			resValues.Add("Key", result.Key)
-			resValues.Add("Duration", result.Duration)
-			resValues.Add("Size", fmt.Sprintf("%d", result.Size))
-			resValues.Add("Md5", result.Md5)
-			if result.Injected {
-				resValues.Add("Injected", "true")
-			}
-
-			notifyCallback(callbackURL, resValues)
+			notifyCallback(callbackURL, copyCallbackValues(result))
 		}
 	})
 

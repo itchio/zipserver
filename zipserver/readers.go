@@ -101,6 +101,29 @@ func (mr *measuredReader) TransferSpeed() float64 {
 	return float64(mr.BytesRead) / mr.Duration.Seconds()
 }
 
+// headReader passes reads through while keeping a copy of the first max bytes
+type headReader struct {
+	reader io.Reader
+	Head   []byte
+	max    int
+}
+
+func newHeadReader(r io.Reader, max int) *headReader {
+	return &headReader{
+		reader: r,
+		Head:   make([]byte, 0, max),
+		max:    max,
+	}
+}
+
+func (h *headReader) Read(p []byte) (int, error) {
+	n, err := h.reader.Read(p)
+	if remaining := h.max - len(h.Head); remaining > 0 && n > 0 {
+		h.Head = append(h.Head, p[:min(n, remaining)]...)
+	}
+	return n, err
+}
+
 // appendReader wraps a reader and appends additional bytes at the end
 type appendReader struct {
 	reader     io.Reader

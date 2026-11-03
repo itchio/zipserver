@@ -1,6 +1,7 @@
 package zipserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -276,6 +277,61 @@ func TestCopy_WithHtmlFooter(t *testing.T) {
 
 		data, _ := io.ReadAll(reader)
 		assert.Equal(t, originalContent+footer, string(data))
+	})
+}
+
+func TestCopy_WithSniff(t *testing.T) {
+	withGoogleCloudStorage(t, func(storage Storage, config *Config) {
+		ctx := context.Background()
+		targetName := "mem-target-copy-sniff"
+		defer ClearNamedMemStorage(targetName)
+
+		config.StorageTargets = []StorageConfig{{
+			Name:   targetName,
+			Type:   Mem,
+			Bucket: "target-bucket",
+		}}
+
+		testKey := "zipserver_test/copy_sniff_test.swf"
+		content := append(swfHeader("FWS", 10), swfRect480x320...)
+		content = append(content, bytes.Repeat([]byte{0}, 2048)...)
+
+		_, err := storage.PutFile(ctx, config.Bucket, testKey,
+			bytes.NewReader(content), PutOptions{ContentType: "application/x-shockwave-flash", ACL: ACLPublicRead})
+		require.NoError(t, err)
+
+		ops := NewOperations(config)
+		result := ops.Copy(ctx, CopyParams{
+			Key:        testKey,
+			TargetName: targetName,
+			Sniff:      true,
+		})
+
+		require.NoError(t, result.Err)
+		assert.Equal(t, int64(len(content)), result.Size)
+		assert.Equal(t, map[string]any{
+			"Format":  "swf",
+			"Version": 10,
+			"Width":   480,
+			"Height":  320,
+		}, result.Metadata)
+
+		// the whole file is still copied
+		targetStorage := GetNamedMemStorage(targetName)
+		reader, _, err := targetStorage.GetFile(ctx, "target-bucket", testKey)
+		require.NoError(t, err)
+		defer reader.Close()
+
+		data, _ := io.ReadAll(reader)
+		assert.Equal(t, content, data)
+
+		// without sniff nothing is reported
+		result = ops.Copy(ctx, CopyParams{
+			Key:        testKey,
+			TargetName: targetName,
+		})
+		require.NoError(t, result.Err)
+		assert.Nil(t, result.Metadata)
 	})
 }
 
