@@ -591,12 +591,41 @@ Set `TimeoutStopSec=` on the unit to a value larger than `ShutdownTimeout`,
 otherwise systemd sends `SIGKILL` after its default 90 seconds and aborts
 work in progress.
 
+### Socket Activation
+
+With systemd socket activation, connections that arrive during a restart
+queue instead of being refused. Zipserver serves on the inherited socket when
+one is passed and binds `--listen` otherwise.
+
+```ini
+# /etc/systemd/system/zipserver.socket
+[Socket]
+ListenStream=127.0.0.1:8090
+# Connections that arrive during a restart wait here
+Backlog=1024
+
+[Install]
+WantedBy=sockets.target
+```
+
+Add `Requires=zipserver.socket` and `After=zipserver.socket` to the service
+unit, then enable the socket. `--listen` is ignored while the socket is in
+use; startup logs `Listening on inherited socket` to confirm.
+
+```bash
+systemctl enable --now zipserver.socket
+systemctl restart zipserver.service
+```
+
 ### Example Hardened Unit File
 
 ```ini
 [Unit]
 Description=zipserver
 After=network.target
+# Optional, see Socket Activation
+Requires=zipserver.socket
+After=zipserver.socket
 
 [Service]
 User=myuser

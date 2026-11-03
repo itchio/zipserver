@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -192,13 +193,25 @@ func StartZipServer(listenTo string, _config *Config) error {
 	mux.Handle("/status", wrapErrors(statusHandler))
 	mux.Handle("/metrics", wrapErrors(metricsHandler))
 
-	log.Print("Listening on: " + listenTo)
-
 	server := &http.Server{Addr: listenTo, Handler: mux}
+
+	listener, err := inheritedListener()
+	if err != nil {
+		return err
+	}
+	if listener != nil {
+		log.Print("Listening on inherited socket: ", listener.Addr())
+	} else {
+		log.Print("Listening on: " + listenTo)
+	}
 
 	serverErr := make(chan error, 1)
 	go func() {
-		serverErr <- server.ListenAndServe()
+		if listener != nil {
+			serverErr <- server.Serve(listener)
+		} else {
+			serverErr <- server.ListenAndServe()
+		}
 	}()
 
 	signals := make(chan os.Signal, 1)
@@ -212,6 +225,45 @@ func StartZipServer(listenTo string, _config *Config) error {
 		signal.Stop(signals)
 		return drainServer(server, sig)
 	}
+}
+
+// systemd passes the first activated socket as fd 3
+var listenFd = 3
+
+// inheritedListener returns the socket passed in by systemd socket
+// activation, or nil when the process was started directly. When a socket is
+// inherited the configured listen address is ignored. The activation
+// variables are cleared so they don't leak to anything we exec.
+func inheritedListener() (net.Listener, error) {
+	pid, fds := os.Getenv("LISTEN_PID"), os.Getenv("LISTEN_FDS")
+	os.Unsetenv("LISTEN_PID")
+	os.Unsetenv("LISTEN_FDS")
+	os.Unsetenv("LISTEN_FDNAMES")
+
+	if pid == "" && fds == "" {
+		return nil, nil
+	}
+	if pid != strconv.Itoa(os.Getpid()) {
+		return nil, nil
+	}
+
+	count, err := strconv.Atoi(fds)
+	if err != nil {
+		return nil, fmt.Errorf("invalid LISTEN_FDS %q: %v", fds, err)
+	}
+	if count != 1 {
+		return nil, fmt.Errorf("expected exactly 1 inherited socket, got %d", count)
+	}
+
+	syscall.CloseOnExec(listenFd)
+	file := os.NewFile(uintptr(listenFd), "systemd socket")
+	defer file.Close()
+
+	listener, err := net.FileListener(file)
+	if err != nil {
+		return nil, fmt.Errorf("failed to use inherited socket: %v", err)
+	}
+	return listener, nil
 }
 
 // drainServer stops accepting connections, then waits for in-flight
